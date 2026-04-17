@@ -7,6 +7,11 @@ import {
   resolveSessionIdentityFromMeta,
 } from "../../acp/runtime/session-identity.js";
 import { resolveAgentConfig } from "../../agents/agent-scope-config.js";
+import {
+  canonicalizeMainSessionAlias,
+  resolveAgentIdFromSessionKey,
+  resolveMainSessionKey,
+} from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
 import { logVerbose } from "../../globals.js";
@@ -14,7 +19,6 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
-import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -63,10 +67,19 @@ type DispatchProcessedRecorder = (
   },
 ) => void;
 
-/**
- * Resolve ACP init params for an agent that has `runtime.type: "acp"` configured.
- * Returns null if the agent does not have ACP runtime configured.
- */
+function resolveConfigAwareAgentIdFromSessionKey(cfg: OpenClawConfig, sessionKey: string): string {
+  const configuredDefaultMainSessionKey = resolveMainSessionKey(cfg);
+  const configuredDefaultAgentId = resolveAgentIdFromSessionKey(configuredDefaultMainSessionKey);
+
+  const canonicalKey = canonicalizeMainSessionAlias({
+    cfg,
+    agentId: configuredDefaultAgentId,
+    sessionKey,
+  });
+
+  return resolveAgentIdFromSessionKey(canonicalKey);
+}
+
 function resolveAgentAcpInitInput(
   cfg: OpenClawConfig,
   sessionKey: string,
@@ -77,7 +90,7 @@ function resolveAgentAcpInitInput(
   cwd?: string;
   backendId?: string;
 } | null {
-  const agentId = resolveAgentIdFromSessionKey(sessionKey);
+  const agentId = resolveConfigAwareAgentIdFromSessionKey(cfg, sessionKey);
   const agentConfig = resolveAgentConfig(cfg, agentId);
   if (!agentConfig || agentConfig.runtime?.type !== "acp") {
     return null;
@@ -86,7 +99,6 @@ function resolveAgentAcpInitInput(
   return {
     agentId,
     acpAgentId: normalizeOptionalString(acpConfig?.agent) ?? undefined,
-    // Default to "persistent" so TUI sessions carry context across turns.
     mode: acpConfig?.mode ?? "persistent",
     cwd: normalizeOptionalString(acpConfig?.cwd) ?? undefined,
     backendId: normalizeOptionalString(acpConfig?.backend) ?? undefined,
@@ -340,11 +352,19 @@ export async function tryDispatchAcpReply(params: {
     if (!acpInit) {
       return null;
     }
+    // Check dispatch and agent policy before writing any ACP metadata or starting a runtime.
+    if (resolveAcpDispatchPolicyError(params.cfg)) {
+      return null;
+    }
+    const candidateAgent = acpInit.acpAgentId ?? acpInit.agentId;
+    if (resolveAcpAgentPolicyError(params.cfg, candidateAgent)) {
+      return null;
+    }
     try {
       await acpManager.initializeSession({
         cfg: params.cfg,
         sessionKey,
-        agent: acpInit.acpAgentId ?? acpInit.agentId,
+        agent: candidateAgent,
         mode: acpInit.mode,
         cwd: acpInit.cwd,
         backendId: acpInit.backendId,
