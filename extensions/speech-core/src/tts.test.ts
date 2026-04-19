@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
-import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import { setReplyPayloadMetadata, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { SpeechProviderPlugin, SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -34,10 +34,23 @@ vi.mock("../api.js", async () => {
     isConfigured: () => true,
     synthesize: synthesizeMock,
   };
-  listSpeechProvidersMock.mockImplementation(() => [mockProvider]);
-  getSpeechProviderMock.mockImplementation((providerId: string) =>
-    providerId === "mock" ? mockProvider : null,
-  );
+  const elevenProvider: SpeechProviderPlugin = {
+    id: "elevenlabs",
+    label: "ElevenLabs",
+    autoSelectOrder: 2,
+    isConfigured: () => true,
+    synthesize: synthesizeMock,
+  };
+  listSpeechProvidersMock.mockImplementation(() => [mockProvider, elevenProvider]);
+  getSpeechProviderMock.mockImplementation((providerId: string) => {
+    if (providerId === "mock") {
+      return mockProvider;
+    }
+    if (providerId === "elevenlabs") {
+      return elevenProvider;
+    }
+    return null;
+  });
   return {
     ...actual,
     canonicalizeSpeechProviderId: (providerId: string | undefined) =>
@@ -54,12 +67,12 @@ const { _test, maybeApplyTtsToPayload } = await import("./tts.js");
 
 const nativeVoiceNoteChannels = ["discord", "feishu", "matrix", "telegram", "whatsapp"] as const;
 
-function createTtsConfig(prefsName: string): OpenClawConfig {
+function createTtsConfig(prefsName: string, provider = "mock"): OpenClawConfig {
   return {
     messages: {
       tts: {
         enabled: true,
-        provider: "mock",
+        provider,
         prefsPath: `/tmp/${prefsName}.json`,
       },
     },
@@ -130,6 +143,68 @@ describe("speech-core native voice-note routing", () => {
       expect(result.audioAsVoice).toBeUndefined();
       expect(result.mediaUrl).toMatch(/voice-\d+\.ogg$/);
 
+      mediaDir = result.mediaUrl ? path.dirname(result.mediaUrl) : undefined;
+    } finally {
+      if (mediaDir) {
+        rmSync(mediaDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("preserves emotion tags for ElevenLabs speech input when raw TTS metadata is present", async () => {
+    const cfg = createTtsConfig("openclaw-speech-core-tts-eleven-test", "elevenlabs");
+    const payload = setReplyPayloadMetadata(
+      {
+        text: "Hello there, friend.",
+      } satisfies ReplyPayload,
+      {
+        ttsSourceText: "[warmly] Hello there, friend.",
+      },
+    );
+
+    let mediaDir: string | undefined;
+    try {
+      const result = await maybeApplyTtsToPayload({
+        payload,
+        cfg,
+        channel: "slack",
+        kind: "final",
+      });
+
+      expect(synthesizeMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "[warmly] Hello there, friend." }),
+      );
+      mediaDir = result.mediaUrl ? path.dirname(result.mediaUrl) : undefined;
+    } finally {
+      if (mediaDir) {
+        rmSync(mediaDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("strips emotion tags for non-ElevenLabs speech input", async () => {
+    const cfg = createTtsConfig("openclaw-speech-core-tts-mock-test", "mock");
+    const payload = setReplyPayloadMetadata(
+      {
+        text: "Hello there, friend.",
+      } satisfies ReplyPayload,
+      {
+        ttsSourceText: "[warmly] Hello there, friend.",
+      },
+    );
+
+    let mediaDir: string | undefined;
+    try {
+      const result = await maybeApplyTtsToPayload({
+        payload,
+        cfg,
+        channel: "slack",
+        kind: "final",
+      });
+
+      expect(synthesizeMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "Hello there, friend." }),
+      );
       mediaDir = result.mediaUrl ? path.dirname(result.mediaUrl) : undefined;
     } finally {
       if (mediaDir) {
