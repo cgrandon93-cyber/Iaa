@@ -61,8 +61,8 @@ export type ChatProps = {
   messages: unknown[];
   sideResult?: ChatSideResult | null;
   toolMessages: unknown[];
-  streamSegments: Array<{ text: string; ts: number }>;
-  stream: string | null;
+  streamSegments: Array<{ text: string; ts: number; message?: unknown }>;
+  stream: string | Record<string, unknown> | null;
   streamStartedAt: number | null;
   assistantAvatarUrl?: string | null;
   draft: string;
@@ -1246,7 +1246,7 @@ export function renderChat(props: ChatProps) {
             }
             if (item.kind === "stream") {
               return renderStreamingGroup(
-                item.text,
+                item.message ?? item.text,
                 item.startedAt,
                 props.onOpenSidebar,
                 assistantIdentity,
@@ -1809,11 +1809,15 @@ function buildChatItems(props: ChatProps): Array<ChatItem | MessageGroup> {
   const segments = props.streamSegments ?? [];
   const maxLen = Math.max(segments.length, tools.length);
   for (let i = 0; i < maxLen; i++) {
-    if (i < segments.length && segments[i].text.trim().length > 0) {
+    if (
+      i < segments.length &&
+      (segments[i].text.trim().length > 0 || Boolean(segments[i].message))
+    ) {
       items.push({
         kind: "stream" as const,
         key: `stream-seg:${props.sessionKey}:${i}`,
         text: segments[i].text,
+        ...(segments[i].message ? { message: segments[i].message } : {}),
         startedAt: segments[i].ts,
       });
     }
@@ -1828,11 +1832,14 @@ function buildChatItems(props: ChatProps): Array<ChatItem | MessageGroup> {
 
   if (props.stream !== null) {
     const key = `stream:${props.sessionKey}:${props.streamStartedAt ?? "live"}`;
-    if (props.stream.trim().length > 0) {
+    const hasStreamText = typeof props.stream === "string" && props.stream.trim().length > 0;
+    const hasStreamMessage = !!props.stream && typeof props.stream === "object";
+    if (hasStreamText || hasStreamMessage) {
       items.push({
         kind: "stream",
         key,
-        text: props.stream,
+        text: typeof props.stream === "string" ? props.stream : extractTextCached(props.stream) ?? "",
+        ...(hasStreamMessage ? { message: props.stream } : {}),
         startedAt: props.streamStartedAt ?? Date.now(),
       });
     } else {

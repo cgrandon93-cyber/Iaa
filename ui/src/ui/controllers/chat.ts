@@ -111,7 +111,7 @@ export type ChatState = {
   chatMessage: string;
   chatAttachments: ChatAttachment[];
   chatRunId: string | null;
-  chatStream: string | null;
+  chatStream: string | Record<string, unknown> | null;
   chatStreamStartedAt: number | null;
   lastError: string | null;
 };
@@ -291,6 +291,45 @@ function normalizeFinalAssistantMessage(message: unknown): Record<string, unknow
   });
 }
 
+function streamAssistantMessageFromValue(message: unknown): string | Record<string, unknown> | null {
+  const normalized = normalizeFinalAssistantMessage(message);
+  if (!normalized) {
+    const text = extractText(message);
+    return typeof text === "string" ? text : null;
+  }
+  if (!Array.isArray(normalized.content)) {
+    const text = extractText(normalized);
+    return typeof text === "string" ? text : normalized;
+  }
+  const hasNonTextContent = normalized.content.some((item) => {
+    if (!item || typeof item !== "object") {
+      return false;
+    }
+    return (item as { type?: unknown }).type !== "text";
+  });
+  if (hasNonTextContent) {
+    return normalized;
+  }
+  const text = extractText(normalized);
+  return typeof text === "string" ? text : normalized;
+}
+
+function buildStreamAssistantFallback(
+  stream: string | Record<string, unknown>,
+): Record<string, unknown> | null {
+  if (typeof stream === "string") {
+    if (!stream.trim() || isSilentReplyStream(stream)) {
+      return null;
+    }
+    return {
+      role: "assistant",
+      content: [{ type: "text", text: stream }],
+      timestamp: Date.now(),
+    };
+  }
+  return isAssistantSilentReply(stream) ? null : stream;
+}
+
 export async function sendChatMessage(
   state: ChatState,
   message: string,
@@ -425,23 +464,21 @@ export function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
   }
 
   if (payload.state === "delta") {
-    const next = extractText(payload.message);
+    const next = streamAssistantMessageFromValue(payload.message);
     if (typeof next === "string" && !isSilentReplyStream(next)) {
+      state.chatStream = next;
+    } else if (next && typeof next === "object" && !isAssistantSilentReply(next)) {
       state.chatStream = next;
     }
   } else if (payload.state === "final") {
     const finalMessage = normalizeFinalAssistantMessage(payload.message);
     if (finalMessage && !isAssistantSilentReply(finalMessage)) {
       state.chatMessages = [...state.chatMessages, finalMessage];
-    } else if (state.chatStream?.trim() && !isSilentReplyStream(state.chatStream)) {
-      state.chatMessages = [
-        ...state.chatMessages,
-        {
-          role: "assistant",
-          content: [{ type: "text", text: state.chatStream }],
-          timestamp: Date.now(),
-        },
-      ];
+    } else if (state.chatStream) {
+      const fallbackMessage = buildStreamAssistantFallback(state.chatStream);
+      if (fallbackMessage) {
+        state.chatMessages = [...state.chatMessages, fallbackMessage];
+      }
     }
     state.chatStream = null;
     state.chatRunId = null;
@@ -451,16 +488,9 @@ export function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
     if (normalizedMessage && !isAssistantSilentReply(normalizedMessage)) {
       state.chatMessages = [...state.chatMessages, normalizedMessage];
     } else {
-      const streamedText = state.chatStream ?? "";
-      if (streamedText.trim() && !isSilentReplyStream(streamedText)) {
-        state.chatMessages = [
-          ...state.chatMessages,
-          {
-            role: "assistant",
-            content: [{ type: "text", text: streamedText }],
-            timestamp: Date.now(),
-          },
-        ];
+      const fallbackMessage = state.chatStream ? buildStreamAssistantFallback(state.chatStream) : null;
+      if (fallbackMessage) {
+        state.chatMessages = [...state.chatMessages, fallbackMessage];
       }
     }
     state.chatStream = null;

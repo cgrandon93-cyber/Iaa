@@ -109,6 +109,30 @@ describe("handleChatEvent", () => {
     expect(state.chatStream).toBe("Hello");
   });
 
+  it("preserves streaming assistant reasoning blocks on delta", () => {
+    const state = createState({
+      sessionKey: "main",
+      chatRunId: "run-1",
+      chatStream: "Hello",
+    });
+    const payload: ChatEventPayload = {
+      runId: "run-1",
+      sessionKey: "main",
+      state: "delta",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "Reasoning:\nCalculating" },
+          { type: "text", text: "5074" },
+        ],
+        timestamp: 101,
+      },
+    };
+
+    expect(handleChatEvent(state, payload)).toBe("delta");
+    expect(state.chatStream).toEqual(payload.message);
+  });
+
   it("appends final payload from another run without clearing active stream", () => {
     const state = createState({
       sessionKey: "main",
@@ -237,6 +261,27 @@ describe("handleChatEvent", () => {
     };
     expect(handleChatEvent(state, payload)).toBe("final");
     expect(state.chatMessages).toEqual([]);
+  });
+
+  it("persists streamed reasoning message when final payload has no message", () => {
+    const streamedMessage = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "Reasoning:\nCalculating" }],
+      timestamp: 100,
+    };
+    const state = createState({
+      sessionKey: "main",
+      chatRunId: "run-1",
+      chatStream: streamedMessage,
+      chatStreamStartedAt: 100,
+    });
+    const payload: ChatEventPayload = {
+      runId: "run-1",
+      sessionKey: "main",
+      state: "final",
+    };
+    expect(handleChatEvent(state, payload)).toBe("final");
+    expect(state.chatMessages).toEqual([streamedMessage]);
   });
 
   it("prefers final payload message over streamed text", () => {

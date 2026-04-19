@@ -104,8 +104,30 @@ export function renderReadingIndicatorGroup(assistant?: AssistantIdentity, baseP
   `;
 }
 
+function streamAssistantMessageFromValue(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const candidate = value as Record<string, unknown>;
+  const role = typeof candidate.role === "string" ? candidate.role.toLowerCase() : "assistant";
+  if (role !== "assistant") {
+    return null;
+  }
+  if (Array.isArray(candidate.content)) {
+    return candidate;
+  }
+  const text = extractTextCached(candidate);
+  return typeof text === "string"
+    ? {
+        role: "assistant",
+        content: [{ type: "text", text }],
+        timestamp: typeof candidate.timestamp === "number" ? candidate.timestamp : Date.now(),
+      }
+    : null;
+}
+
 export function renderStreamingGroup(
-  text: string,
+  value: unknown,
   startedAt: number,
   onOpenSidebar?: (content: SidebarContent) => void,
   assistant?: AssistantIdentity,
@@ -116,19 +138,20 @@ export function renderStreamingGroup(
     minute: "2-digit",
   });
   const name = assistant?.name ?? "Assistant";
+  const message = streamAssistantMessageFromValue(value) ?? {
+    role: "assistant",
+    content: [{ type: "text", text: typeof value === "string" ? value : extractTextCached(value) ?? "" }],
+    timestamp: startedAt,
+  };
 
   return html`
     <div class="chat-group assistant">
       ${renderAvatar("assistant", assistant, basePath)}
       <div class="chat-group-messages">
         ${renderGroupedMessage(
-          {
-            role: "assistant",
-            content: [{ type: "text", text }],
-            timestamp: startedAt,
-          },
+          message,
           `stream:${startedAt}`,
-          { isStreaming: true, showReasoning: false },
+          { isStreaming: true, showReasoning: true },
           onOpenSidebar,
         )}
         <div class="chat-group-footer">
@@ -1101,6 +1124,7 @@ function renderGroupedMessage(
   const visibleToolCards = hasToolCards && (opts.showToolCalls ?? true);
   if (
     !markdown &&
+    !reasoningMarkdown &&
     !visibleToolCards &&
     !hasImages &&
     assistantAttachments.length === 0 &&

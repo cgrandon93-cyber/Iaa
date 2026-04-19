@@ -252,6 +252,29 @@ function createOverviewProps(overrides: Partial<OverviewProps> = {}): OverviewPr
 }
 
 describe("chat view", () => {
+  it("renders streaming reasoning for thinking-only assistant messages", () => {
+    const container = document.createElement("div");
+    render(
+      renderChat(
+        createProps({
+          showThinking: true,
+          stream: {
+            role: "assistant",
+            content: [{ type: "thinking", thinking: "Reasoning:\nCalculating simple arithmetic" }],
+            timestamp: 1,
+          },
+          streamStartedAt: 1,
+        }),
+      ),
+      container,
+    );
+
+    const thinking = container.querySelector(".chat-thinking");
+    expect(thinking?.textContent).toContain("Reasoning:");
+    expect(thinking?.textContent).toContain("Calculating simple arithmetic");
+    expect(container.querySelector(".chat-bubble.streaming")).not.toBeNull();
+  });
+
   it("renders BTW side results outside transcript history", () => {
     const container = document.createElement("div");
     render(
