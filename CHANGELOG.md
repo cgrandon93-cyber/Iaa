@@ -8,6 +8,7 @@ Docs: https://docs.openclaw.ai
 
 - Plugins/tasks: add a detached runtime registration contract so plugin executors can own detached task lifecycle and cancellation without reaching into core task internals. (#68915) Thanks @mbelinky.
 - Terminal/logging: optimize `sanitizeForLog()` by replacing the iterative control-character stripping loop with a single regex pass while preserving the existing ANSI-first sanitization behavior. (#67205) Thanks @bulutmuf.
+- Google Chat: add `sessionThread` channel option that binds each OpenClaw session to a single Google Chat thread, so starting a new thread starts a fresh conversation with no context bleed from prior threads in the same space. Default is `false` (space-scoped, prior behavior).
 
 ### Fixes
 
@@ -27,6 +28,7 @@ Docs: https://docs.openclaw.ai
 - Matrix/commands: recognize slash commands that are prefixed with the bot's Matrix mention, so room messages like `@bot:server /new` trigger the command path without requiring custom mention regexes. (#68570) Thanks @nightq and @johnlanni.
 - Agents/subagents: include requested role and runtime timing on subagent failure payloads so parent agents can correlate failed or timed-out child work. (#68726) Thanks @BKF-Gitty.
 - Gateway/sessions: reject stale agent-scoped sessions after an agent is removed from config while preserving legacy default-agent main-session aliases. (#65986) Thanks @bittoby.
+- Google Chat: always pass the inbound `thread.name` and `messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD` when sending replies, so bot responses stay in the user's thread (both in DMs and spaces) instead of creating a new thread per reply. Fixes #41788. Addresses the threaded-reply half of #44347.
 
 ## 2026.4.19-beta.2
 
