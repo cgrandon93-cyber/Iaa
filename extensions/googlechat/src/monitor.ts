@@ -59,6 +59,10 @@ export function resolveGoogleChatSessionKey(params: {
   return resolveThreadSessionKeys({
     baseSessionKey: params.baseSessionKey,
     threadId: params.threadName,
+    // Google Chat thread resource names are opaque and case-sensitive; keep
+    // original casing so session-derived outbound thread targeting still
+    // resolves the real thread.
+    normalizeThreadId: (threadId) => threadId.trim(),
   }).sessionKey;
 }
 

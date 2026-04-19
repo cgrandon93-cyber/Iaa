@@ -76,4 +76,14 @@ describe("resolveGoogleChatSessionKey", () => {
     });
     expect(key.startsWith(`${baseSessionKey}:thread:`)).toBe(true);
   });
+
+  it("preserves original thread name casing so session-derived outbound targeting resolves the real thread", () => {
+    const mixedCase = "spaces/AaAa/threads/MixedCaseID";
+    const key = resolveGoogleChatSessionKey({
+      baseSessionKey,
+      threadName: mixedCase,
+      sessionThread: true,
+    });
+    expect(key).toBe(`${baseSessionKey}:thread:${mixedCase}`);
+  });
 });
