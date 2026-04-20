@@ -13,6 +13,10 @@ import {
 } from "../shared/chat-message-content.js";
 import { normalizeOptionalString } from "../shared/string-coerce.js";
 import {
+  sanitizeAssistantVisibleText,
+  sanitizeAssistantVisibleTextForStreamUpdate,
+} from "../shared/text/assistant-visible-text.js";
+import {
   isMessagingToolDuplicateNormalized,
   normalizeTextForComparison,
 } from "./pi-embedded-helpers.js";
@@ -129,6 +133,13 @@ function replaceBlockReplyBuffer(ctx: EmbeddedPiSubscribeContext, text: string) 
     return;
   }
   ctx.state.blockBuffer = text;
+}
+
+function replaceFinalBlockReplyBuffer(ctx: EmbeddedPiSubscribeContext, text: string) {
+  replaceBlockReplyBuffer(ctx, text);
+  ctx.state.blockState.thinking = false;
+  ctx.state.blockState.final = false;
+  ctx.state.blockState.inlineCode = createInlineCodeState();
 }
 
 function resolveAssistantTextChunk(params: {
@@ -412,7 +423,11 @@ export function handleMessageUpdate(
     }
     const parsedDelta = visibleDelta ? ctx.consumePartialReplyDirectives(visibleDelta) : null;
     const parsedFull = parseReplyDirectives(stripTrailingDirective(next));
-    const cleanedText = parsedFull.text;
+    const cleanedText =
+      evtType === "text_end"
+        ? sanitizeAssistantVisibleText(parsedFull.text)
+        : sanitizeAssistantVisibleTextForStreamUpdate(parsedFull.text);
+    const finalBufferedText = evtType === "text_end" ? sanitizeAssistantVisibleText(next) : "";
     const { mediaUrls, hasMedia } = resolveSendableOutboundReplyParts(parsedDelta ?? {});
     const hasAudio = Boolean(parsedDelta?.audioAsVoice);
     const previousCleaned = ctx.state.lastStreamedAssistantCleaned ?? "";
@@ -440,9 +455,11 @@ export function handleMessageUpdate(
         appendBlockReplyChunk(ctx, blockReplyChunk);
       }
 
-      if (evtType === "text_end" && !ctx.state.lastBlockReplyText && cleanedText) {
-        replaceBlockReplyBuffer(ctx, cleanedText);
+      if (evtType === "text_end" && !ctx.state.lastBlockReplyText && finalBufferedText) {
+        replaceFinalBlockReplyBuffer(ctx, finalBufferedText);
       }
+    } else if (evtType === "text_end" && !ctx.state.lastBlockReplyText && finalBufferedText) {
+      replaceFinalBlockReplyBuffer(ctx, finalBufferedText);
     }
 
     ctx.state.lastStreamedAssistant = next;
@@ -483,7 +500,12 @@ export function handleMessageUpdate(
     ctx.blockChunking &&
     ctx.state.blockReplyBreak === "text_end"
   ) {
-    ctx.blockChunker?.drain({ force: false, emit: ctx.emitBlockChunk });
+    if (evtType === "text_end") {
+      ctx.blockChunker?.drain({
+        force: false,
+        emit: (text) => ctx.emitBlockChunk(text, { finalDelivery: true }),
+      });
+    }
   }
 
   if (
@@ -494,7 +516,7 @@ export function handleMessageUpdate(
   ) {
     const assistantMessageIndex = ctx.state.assistantMessageIndex;
     void Promise.resolve()
-      .then(() => ctx.flushBlockReplyBuffer({ assistantMessageIndex }))
+      .then(() => ctx.flushBlockReplyBuffer({ assistantMessageIndex, finalDelivery: true }))
       .catch((err) => {
         ctx.log.debug(`text_end block reply flush failed: ${String(err)}`);
       });
@@ -533,7 +555,9 @@ export function handleMessageEnd(
   });
 
   const text = resolveSilentReplyFallbackText({
-    text: ctx.stripBlockTags(rawVisibleText, { thinking: false, final: false }),
+    text: sanitizeAssistantVisibleText(
+      ctx.stripBlockTags(rawVisibleText, { thinking: false, final: false }),
+    ),
     messagingToolSentTexts: ctx.state.messagingToolSentTexts,
   });
   const rawThinking =
@@ -673,7 +697,14 @@ export function handleMessageEnd(
       text !== ctx.state.lastBlockReplyText)
   ) {
     if (hasBufferedBlockReply && ctx.blockChunker?.hasBuffered()) {
-      ctx.blockChunker.drain({ force: true, emit: ctx.emitBlockChunk });
+      ctx.blockChunker.drain({
+        force: true,
+        emit: (chunk) =>
+          ctx.emitBlockChunk(
+            chunk,
+            ctx.state.blockReplyBreak === "text_end" ? { finalDelivery: true } : undefined,
+          ),
+      });
       ctx.blockChunker.reset();
     } else if (text !== ctx.state.lastBlockReplyText) {
       // Guard: for text_end channels, if text_end already delivered content
@@ -723,7 +754,7 @@ export function handleMessageEnd(
     ctx.state.blockReplyBreak === "message_end" &&
     ctx.params.onBlockReplyFlush
   ) {
-    const flushBlockReplyBufferResult = ctx.flushBlockReplyBuffer();
+    const flushBlockReplyBufferResult = ctx.flushBlockReplyBuffer({ finalDelivery: true });
     if (isPromiseLike<void>(flushBlockReplyBufferResult)) {
       return flushBlockReplyBufferResult
         .then(() => {

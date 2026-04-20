@@ -14,9 +14,22 @@
  * @see https://github.com/openclaw/openclaw/issues/40020
  */
 import { findCodeRegions, isInsideCode } from "./code-regions.js";
+import {
+  collapseRepeatedVisibleSuffixAfterDelimiter,
+  findExplicitSingleTargetLiteralInPreamble,
+} from "./repeated-visible-suffix.js";
 
 // Match both ASCII pipe <|...|> and full-width pipe <｜...｜> (U+FF5C) variants.
 const MODEL_SPECIAL_TOKEN_RE = /<[|｜][^|｜]*[|｜]>/g;
+const CHANNEL_DELIMITER_RE = /<channel\|>/gi;
+const CHANNEL_DELIMITER_PREFIX_HARD_HINT_RE = /\b(?:internal planning|plan:)/i;
+const CHANNEL_DELIMITER_PREFIX_LONG_HINT_RE =
+  /\b(?:reply with|reply to|nothing else|output content|output the text directly|direct instruction|current session|i will output|i will reply|i must output|i must reply|i must adhere)\b/i;
+const CHANNEL_DELIMITER_LITERAL_SUFFIX_HINT_RE =
+  /^(?:token\b|delimiter\b|marker\b|literal(?:ly)?\b|is\b|means?\b|identif(?:y|ies)\b|splits?\b|between\b|used?\b|inside\b|outside\b|in\b)/i;
+const CHANNEL_DELIMITER_HINT_WINDOW_CHARS = 240;
+const CHANNEL_DELIMITER_TRAILING_LITERAL_HINT_RE =
+  /\b(?:token|delimiter|marker|literal(?:ly)?|use|type|contains?|ending|ends?\s+with)\b/i;
 
 function overlapsCodeRegion(
   start: number,
@@ -30,17 +43,137 @@ function shouldInsertSeparator(before: string | undefined, after: string | undef
   return Boolean(before && after && !/\s/.test(before) && !/\s/.test(after));
 }
 
-export function stripModelSpecialTokens(text: string): string {
+function getChannelDelimiterAttachment(text: string, start: number, end: number) {
+  const before = text[start - 1];
+  const after = text[end];
+
+  return {
+    attachedBefore: Boolean(before && !/\s/.test(before)),
+    attachedAfter: Boolean(after && !/\s/.test(after)),
+  };
+}
+
+function looksLikeLeakedChannelDelimiterPrefix(
+  prefix: string,
+  attachment: { attachedBefore: boolean; attachedAfter: boolean },
+  suffix: string,
+): boolean {
+  const trimmed = prefix.trim();
+  const trimmedSuffix = suffix.trimStart();
+  if (!trimmedSuffix) {
+    return CHANNEL_DELIMITER_PREFIX_HARD_HINT_RE.test(
+      trimmed.slice(-CHANNEL_DELIMITER_HINT_WINDOW_CHARS),
+    );
+  }
+
+  if (!trimmed) {
+    return false;
+  }
+
+  const recentTrimmed = trimmed.slice(-CHANNEL_DELIMITER_HINT_WINDOW_CHARS);
+  if (CHANNEL_DELIMITER_PREFIX_HARD_HINT_RE.test(recentTrimmed)) {
+    return true;
+  }
+
+  if (CHANNEL_DELIMITER_LITERAL_SUFFIX_HINT_RE.test(trimmedSuffix)) {
+    return false;
+  }
+
+  return (
+    trimmed.length >= 120 &&
+    CHANNEL_DELIMITER_PREFIX_LONG_HINT_RE.test(recentTrimmed) &&
+    (attachment.attachedBefore || attachment.attachedAfter || /^\S/.test(trimmedSuffix))
+  );
+}
+
+function getRecentChannelDelimiterPrefix(text: string, start: number): string {
+  const previousDelimiterIndex = text.toLowerCase().lastIndexOf("<channel|>", start - 1);
+  const previousDelimiterEnd =
+    previousDelimiterIndex >= 0 ? previousDelimiterIndex + "<channel|>".length : 0;
+  return text.slice(previousDelimiterEnd, start);
+}
+
+function stripTrailingChannelDelimiters(text: string): string {
+  let next = text;
+
+  while (next) {
+    const codeRegions = findCodeRegions(next);
+    let end = next.length;
+    while (end > 0 && /\s/.test(next[end - 1] ?? "")) {
+      end -= 1;
+    }
+    const start = end - "<channel|>".length;
+    if (start < 0) {
+      return next;
+    }
+    const candidate = next.slice(start, end);
+    if (!/^<channel\|>$/i.test(candidate)) {
+      return next;
+    }
+    if (isInsideCode(start, codeRegions) || overlapsCodeRegion(start, end, codeRegions)) {
+      return next;
+    }
+    const prefix = next.slice(0, start).trimEnd().slice(-80);
+    if (CHANNEL_DELIMITER_TRAILING_LITERAL_HINT_RE.test(prefix)) {
+      return next;
+    }
+    next = next.slice(0, start) + next.slice(end);
+  }
+
+  return next;
+}
+
+function stripModelSpecialTokensImpl(text: string): string {
   if (!text) {
     return text;
   }
   MODEL_SPECIAL_TOKEN_RE.lastIndex = 0;
-  if (!MODEL_SPECIAL_TOKEN_RE.test(text)) {
+  CHANNEL_DELIMITER_RE.lastIndex = 0;
+  if (!MODEL_SPECIAL_TOKEN_RE.test(text) && !CHANNEL_DELIMITER_RE.test(text)) {
     return text;
   }
   MODEL_SPECIAL_TOKEN_RE.lastIndex = 0;
+  CHANNEL_DELIMITER_RE.lastIndex = 0;
 
   const codeRegions = findCodeRegions(text);
+  const channelDelimiterMatches: { start: number; end: number }[] = [];
+  for (const match of text.matchAll(CHANNEL_DELIMITER_RE)) {
+    const matched = match[0];
+    const start = match.index ?? 0;
+    const end = start + matched.length;
+    const attachment = getChannelDelimiterAttachment(text, start, end);
+    if (
+      !isInsideCode(start, codeRegions) &&
+      !overlapsCodeRegion(start, end, codeRegions) &&
+      looksLikeLeakedChannelDelimiterPrefix(
+        getRecentChannelDelimiterPrefix(text, start),
+        attachment,
+        text.slice(end),
+      )
+    ) {
+      channelDelimiterMatches.push({ start, end });
+    }
+  }
+  for (let idx = channelDelimiterMatches.length - 1; idx >= 0; idx -= 1) {
+    const channelDelimiterMatch = channelDelimiterMatches[idx];
+    const prefix = text.slice(0, channelDelimiterMatch.end);
+    const visibleSuffix = stripTrailingChannelDelimiters(
+      stripModelSpecialTokensImpl(text.slice(channelDelimiterMatch.end)),
+    );
+    if (!visibleSuffix.trim()) {
+      const explicitLiteral = findExplicitSingleTargetLiteralInPreamble(prefix);
+      if (explicitLiteral?.toLowerCase() === "<channel|>") {
+        return explicitLiteral;
+      }
+      continue;
+    }
+
+    return collapseRepeatedVisibleSuffixAfterDelimiter(prefix, visibleSuffix);
+  }
+  if (channelDelimiterMatches.length > 0) {
+    return "";
+  }
+
   let out = "";
   let cursor = 0;
   for (const match of text.matchAll(MODEL_SPECIAL_TOKEN_RE)) {
@@ -57,4 +190,8 @@ export function stripModelSpecialTokens(text: string): string {
   }
   out += text.slice(cursor);
   return out;
+}
+
+export function stripModelSpecialTokens(text: string): string {
+  return stripModelSpecialTokensImpl(text);
 }
