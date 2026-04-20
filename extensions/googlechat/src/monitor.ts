@@ -252,6 +252,10 @@ async function processMessageWithPipeline(params: {
     Surface: "googlechat",
     MessageSid: message.name,
     MessageSidFull: message.name,
+    // Carry the original Google Chat thread resource name (case-sensitive)
+    // so session metadata and outbound restart/update flows can target the
+    // real thread without reparsing the lowercased store sessionKey.
+    MessageThreadId: message.thread?.name,
     ReplyToId: message.thread?.name,
     ReplyToIdFull: message.thread?.name,
     MediaPath: mediaPath,
